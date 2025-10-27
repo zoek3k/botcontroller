@@ -1,0 +1,241 @@
+-- BotController.lua (на Pastebin)
+
+-- Берём конфиг из LocalScript
+local CONFIG = _G.BotControllerConfig or {
+    prefix = "/",
+    controllerName = "Default",  -- Если не передан в LocalScript
+    bots = {"jirni13"},  -- Если не передан в LocalScript
+    followInterval = 0.25,
+    uiNotify = true,
+}
+
+local Players = game:GetService("Players")
+local task = task
+local localPlayer = Players.LocalPlayer
+
+-- ======= Helpers =======
+local function findPlayerByPartialName(idOrName)
+    if not idOrName then return nil end
+    idOrName = tostring(idOrName):lower()
+    local keyLen = math.min(#idOrName, 4)
+    local keyPart = idOrName:sub(1, keyLen)
+
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl.Name:lower():sub(1, keyLen) == keyPart then
+            return pl
+        end
+        local userIdStr = tostring(pl.UserId)
+        if userIdStr:sub(1, keyLen) == keyPart then
+            return pl
+        end
+    end
+
+    return nil
+end
+
+local function isController(player)
+    return player and findPlayerByPartialName(CONFIG.controllerName) == player
+end
+
+local function getCharacterPartsFromPlayer(player)
+    if not player then return nil end
+    local c = player.Character
+    if not c then return nil end
+    local humanoid = c:FindFirstChildOfClass("Humanoid")
+    local root = c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart
+    if humanoid and root then
+        return humanoid, root, c
+    end
+    return nil
+end
+
+-- UI-уведомление
+local screenNotify
+if CONFIG.uiNotify then
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "BotControllerNotify"
+    gui.ResetOnSpawn = false
+    gui.Parent = localPlayer:WaitForChild("PlayerGui")
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0, 420, 0, 30)
+    label.Position = UDim2.new(0.5, -210, 0.03, 0)
+    label.BackgroundTransparency = 0.5
+    label.BackgroundColor3 = Color3.fromRGB(30,30,30)
+    label.TextColor3 = Color3.new(1,1,1)
+    label.TextScaled = true
+    label.Text = ""
+    label.Parent = gui
+    screenNotify = label
+end
+
+local function notify(text)
+    print("[BotCtrl] "..tostring(text))
+    if screenNotify then
+        screenNotify.Text = tostring(text)
+        task.delay(3, function()
+            if screenNotify then screenNotify.Text = "" end
+        end)
+    end
+end
+
+-- Управление follow с флагами
+local activeFollows = {}
+
+local function stopFollow(key)
+    local rec = activeFollows[key]
+    if rec then
+        rec.running = false
+        activeFollows[key] = nil
+    end
+end
+
+-- === Команды ===
+
+local function command_goto(key, targetArg)
+    local player = findPlayerByPartialName(key)
+    if not player then notify("Bot не в игре: "..tostring(key)); return end
+    local humanoid, root = getCharacterPartsFromPlayer(player)
+    if not humanoid or not root then notify("У бота нет персонажа/parts: "..tostring(key)); return end
+
+    local targetPos
+    local tPlayer = findPlayerByPartialName(targetArg)
+    if tPlayer and tPlayer.Character and tPlayer.Character:FindFirstChild("HumanoidRootPart") then
+        targetPos = tPlayer.Character.HumanoidRootPart.Position
+    else
+        local x,y,z = string.match(targetArg or "", "([-0-9%.]+)%s*,%s*([-0-9%.]+)%s*,%s*([-0-9%.]+)")
+        if x and y and z then
+            targetPos = Vector3.new(tonumber(x), tonumber(y), tonumber(z))
+        end
+    end
+
+    if not targetPos then notify("Цель не найдена: "..tostring(targetArg)); return end
+
+    humanoid:MoveTo(targetPos)
+    humanoid.MoveToFinished:Wait()
+    notify(("Bot %s дошёл до цели."):format(tostring(key)))
+end
+
+local function command_follow(key, targetPlayerName)
+    local botPlayer = findPlayerByPartialName(key)
+    if not botPlayer then notify("Bot не в игре: "..tostring(key)); return end
+    local humanoid, root = getCharacterPartsFromPlayer(botPlayer)
+    if not humanoid or not root then notify("У бота нет персонажа/parts: "..tostring(key)); return end
+
+    local tPlayer = findPlayerByPartialName(targetPlayerName)
+    if not tPlayer then notify("Цель не найдена для follow."); return end
+
+    stopFollow(key)
+    local rec = { running = true }
+    activeFollows[key] = rec
+
+    rec.thread = coroutine.create(function()
+        notify(("Bot %s начинает следовать за %s"):format(tostring(key), tPlayer.Name))
+        while rec.running do
+            if tPlayer.Character and tPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                local pos = tPlayer.Character.HumanoidRootPart.Position
+                humanoid:MoveTo(pos)
+            end
+            task.wait(CONFIG.followInterval)
+        end
+        notify(("Bot %s перестал следовать"):format(tostring(key)))
+    end)
+    coroutine.resume(rec.thread)
+end
+
+local function command_stop(key)
+    stopFollow(key)
+    notify("Bot "..tostring(key).." - остановлен (follow остановлен).")
+end
+
+local function command_status()
+    local list = {}
+    for _, idOrName in ipairs(CONFIG.bots) do
+        local p = findPlayerByPartialName(idOrName)
+        if p and p.Character then
+            table.insert(list, tostring(idOrName).." => online ("..tostring(p.Name)..")")
+        elseif p then
+            table.insert(list, tostring(idOrName).." => online (no char)")
+        else
+            table.insert(list, tostring(idOrName).." => offline")
+        end
+    end
+    notify("Status: "..table.concat(list, " | "))
+end
+
+local function command_say(botArg, message)
+    local botPlayer = findPlayerByPartialName(botArg)
+    if not botPlayer then notify("Bot не в игре: "..tostring(botArg)); return end
+    if message and #message > 0 then
+        game:GetService("ReplicatedStorage"):WaitForChild("DefaultChatSystemChatEvents")
+            :WaitForChild("SayMessageRequest")
+            :FireServer(tostring(message), "All")
+        notify("Bot "..botArg.." написал: "..message)
+    else
+        notify("Нет сообщения для отправки.")
+    end
+end
+
+-- === Парсер чата ===
+local function handleCommand(sender, msg)
+    if not isController(sender) then return end
+    if type(msg) ~= "string" then return end
+    if msg:sub(1, #CONFIG.prefix) ~= CONFIG.prefix then return end
+
+    local payload = msg:sub(#CONFIG.prefix + 1)
+    local parts = {}
+    for token in payload:gmatch("%S+") do table.insert(parts, token) end
+    local cmd = parts[1] and parts[1]:lower()
+    if not cmd then return end
+
+    if cmd == "goto" and parts[2] then
+        local botArg = parts[2]
+        local targetArg = table.concat({unpack(parts,3)}, " ")
+        if botArg == "all" then
+            for _, id in ipairs(CONFIG.bots) do command_goto(id, targetArg) end
+        else
+            command_goto(botArg, targetArg)
+        end
+
+    elseif cmd == "follow" and parts[2] then
+        local botArg = parts[2]
+        local targetPlayerName = parts[3]
+        if botArg == "all" then
+            for _, id in ipairs(CONFIG.bots) do command_follow(id, targetPlayerName) end
+        else
+            command_follow(botArg, targetPlayerName)
+        end
+
+    elseif cmd == "stop" and parts[2] then
+        local botArg = parts[2]
+        if botArg == "all" then
+            for _, id in ipairs(CONFIG.bots) do command_stop(id) end
+        else
+            command_stop(botArg)
+        end
+
+    elseif cmd == "status" then
+        command_status()
+
+    elseif cmd == "say" and parts[2] and parts[3] then
+        local botArg = parts[2]
+        local msg = table.concat({unpack(parts,3)}, " ")
+        command_say(botArg, msg)
+
+    else
+        notify("Неизвестная или неправильно сформированная команда: "..tostring(msg))
+    end
+end
+
+-- Подключаем слушатели чата
+local function connectPlayerChat(p)
+    if not p then return end
+    p.Chatted:Connect(function(msg)
+        handleCommand(p, msg)
+    end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do connectPlayerChat(p) end
+Players.PlayerAdded:Connect(connectPlayerChat)
+
+notify("BotController запущен. Префикс: "..CONFIG.prefix.." Контроллер: "..CONFIG.controllerName)
